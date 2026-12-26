@@ -194,7 +194,7 @@ class ReceiverService : Service() {
             if (window != null && now - window.startedAtMs < RATE_WINDOW_MS && window.count >= MAX_FAILED_ATTEMPTS) {
                 return 429 to """{"status":"rate-limited","message":"too many attempts; wait one minute"}"""
             }
-            val supplied = Regex(""""code"\\s*:\\s*"([0-9]{6})"""")
+            val supplied = Regex(""""code"\s*:\s*"([0-9]{6})"""")
                 .find(body)?.groupValues?.getOrNull(1)
             if (pairingCodeUsed) {
                 return 410 to """{"status":"code-used","message":"restart receiver to create a new code"}"""
@@ -231,10 +231,10 @@ class ReceiverService : Service() {
             else -> "Not Found"
         }
         val bytes = body.toByteArray(Charsets.UTF_8)
-        val header = "HTTP/1.1 $status $reason\\r\\n" +
-            "Content-Type: application/json; charset=utf-8\\r\\n" +
-            "Content-Length: ${bytes.size}\\r\\n" +
-            "Connection: close\\r\\n\\r\\n"
+        val header = "HTTP/1.1 $status $reason\r\n" +
+            "Content-Type: application/json; charset=utf-8\r\n" +
+            "Content-Length: ${bytes.size}\r\n" +
+            "Connection: close\r\n\r\n"
         output.write(header.toByteArray(Charsets.UTF_8))
         output.write(bytes)
         output.flush()
