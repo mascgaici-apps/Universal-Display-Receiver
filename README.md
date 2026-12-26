@@ -4,7 +4,7 @@ Independent Android wireless-display receiver project.
 
 - Minimum Android: 11 (API 30)
 - Ordinary APK; no root, bootloader unlock, or firmware modification
-- Current milestone: M1 LAN discovery and pairing foundation
+- Current milestone: M1.1 LAN discovery and hardened one-time pairing-code gate
 
 ## Compatibility boundary
 
@@ -16,11 +16,22 @@ UDR uses two paths:
 
 The companion path is the dependable product path. Samsung Smart View, Huawei Wireless Projection, and Windows Win+K compatibility must be tested per device and cannot be promised universally.
 
+## M1.1 behavior
+
+- NSD/mDNS advertisement using _udr._tcp.
+- Local HTTP device-info endpoint.
+- Six-digit pairing code expires after five minutes.
+- Successful code validation consumes the code (one-time use).
+- Five failed attempts per source IP within one minute are rate-limited.
+- Restarting the receiver generates a new code.
+- Pair validation is not yet receiver approval and does not establish a media session. Video reception is not enabled.
+
 ## Milestones
 
 - M0: Android project skeleton and receiver lifecycle
 - M1: NSD/mDNS advertisement, local HTTP info endpoint, pairing-code handshake
-- M2: WebRTC receiver and H.264 rendering
+- M1.1: one-time expiring code, attempt limiting, downloadable CI APK
+- M2: receiver-side approval, authenticated signaling, WebRTC receiver and H.264 rendering
 - M3: Android companion sender
 - M4: browser/Windows sender
 - M5: native Miracast Sink feasibility research
