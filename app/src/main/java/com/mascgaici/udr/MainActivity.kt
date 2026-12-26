@@ -54,7 +54,8 @@ class MainActivity : AppCompatActivity() {
                 ReceiverService.STATE_APPROVED -> "已允许配对（会话凭证有效期 10 分钟；尚未开始视频传输）"
                 ReceiverService.STATE_REJECTED -> "已拒绝本次连接申请"
                 ReceiverService.STATE_EXPIRED -> "连接申请或会话已过期"
-                else -> if (showApproval) "等待你确认是否允许此设备连接" else "暂无待处理连接申请"
+                ReceiverService.STATE_PENDING -> if (pendingRemaining > 0) "等待你确认是否允许此设备连接" else "连接申请已过期；请停止并重新开启接收服务"
+                else -> "暂无待处理连接申请"
             }
             handler.postDelayed(this, 1000)
         }
