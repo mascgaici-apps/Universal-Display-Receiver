@@ -22,11 +22,20 @@ class MainActivity : AppCompatActivity() {
             val active = prefs.getBoolean(ReceiverService.KEY_RUNNING, false)
             val port = prefs.getInt(ReceiverService.KEY_PORT, 0)
             val code = prefs.getString(ReceiverService.KEY_PAIR_CODE, "------") ?: "------"
+            val expiresAt = prefs.getLong(ReceiverService.KEY_PAIR_EXPIRES_AT, 0L)
+            val used = prefs.getBoolean(ReceiverService.KEY_PAIR_USED, false)
+            val remaining = ((expiresAt - System.currentTimeMillis()).coerceAtLeast(0L) / 1000L)
             binding.statusText.text = if (active) "接收服务运行中 · 局域网发现已启动" else "接收器尚未启动"
             binding.deviceAddressText.text = if (active) {
-                "本机服务端口：$port\n服务名称：${prefs.getString(ReceiverService.KEY_SERVICE_NAME, "UDR")}"
+                "本机服务端口：$port\\n服务名称：${prefs.getString(ReceiverService.KEY_SERVICE_NAME, "UDR")}"
             } else "Android 11+ · 普通 APK · 无需 Root"
-            binding.pairCodeText.text = if (active) code else "------"
+            binding.pairCodeText.text = if (active && !used && remaining > 0) code else "------"
+            binding.pairCodeHintText.text = when {
+                !active -> "配对码（启动接收服务后生成）"
+                used -> "配对码已使用；停止并重新开启服务可生成新码"
+                remaining <= 0 -> "配对码已过期；停止并重新开启服务可生成新码"
+                else -> "一次性配对码 · 剩余 ${remaining / 60}分${remaining % 60}秒"
+            }
             handler.postDelayed(this, 1000)
         }
     }
