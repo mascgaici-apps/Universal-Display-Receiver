@@ -212,32 +212,104 @@ class ReceiverService : Service() {
         synchronized(pairingLock) {
             val window = failedAttempts[remote]
             if (window != null && now - window.startedAtMs < RATE_WINDOW_MS && window.count >= MAX_FAILED_ATTEMPTS) {
-                return 429 to """{"status":"rate-limited","message":"too many attempts; wait one minute"}"""
+                return 429 to """{"status":"rate-limited"}"""
             }
-            val supplied = Regex(""""code"\s*:\s*"([0-9]{6})"""")
+            val supplied = Regex("\"code\"\\s*:\\s*\"([0-9]{6})\"")
                 .find(body)?.groupValues?.getOrNull(1)
-            if (pairingCodeUsed) {
-                return 410 to """{"status":"code-used","message":"restart receiver to create a new code"}"""
-            }
-            if (now >= pairingExpiresAtMs) {
-                return 410 to """{"status":"code-expired","message":"restart receiver to create a new code"}"""
-            }
+            val device = Regex("\"deviceName\"\\s*:\\s*\"([^\"]{1,64})\"")
+                .find(body)?.groupValues?.getOrNull(1)?.replace(Regex("[\\r\\n]"), "") ?: "未知设备"
+            if (pairingCodeUsed) return 410 to """{"status":"code-used"}"""
+            if (now >= pairingExpiresAtMs) return 410 to """{"status":"code-expired"}"""
             if (supplied == null || supplied != pairingCode) {
                 val current = failedAttempts[remote]
                 if (current == null || now - current.startedAtMs >= RATE_WINDOW_MS) {
                     failedAttempts[remote] = AttemptWindow(now, 1)
-                } else {
-                    current.count += 1
-                }
+                } else current.count += 1
                 return 403 to """{"status":"rejected","message":"invalid pairing code"}"""
             }
+            if (approvalState == STATE_PENDING || (approvalState == STATE_APPROVED && now < sessionExpiresAtMs)) {
+                return 409 to """{"status":"receiver-busy"}"""
+            }
             pairingCodeUsed = true
+            pendingRequestId = randomHex(16)
+            pendingRemoteIp = remote
+            pendingDeviceName = device
+            pendingExpiresAtMs = now + APPROVAL_TTL_MS
+            approvalState = STATE_PENDING
+            sessionToken = ""
+            sessionExpiresAtMs = 0L
             getSharedPreferences(PREFS, MODE_PRIVATE).edit()
                 .putBoolean(KEY_PAIR_USED, true)
                 .putString(KEY_PAIR_CODE, "USED")
+                .putString(KEY_APPROVAL_STATE, STATE_PENDING)
+                .putString(KEY_PENDING_IP, remote)
+                .putString(KEY_PENDING_DEVICE, device)
+                .putLong(KEY_PENDING_EXPIRES_AT, pendingExpiresAtMs)
                 .apply()
-            return 202 to """{"status":"code-valid-not-approved","message":"code accepted once; receiver approval and media session are not implemented in this milestone"}"""
+            return 202 to """{"status":"pending-approval","requestId":"$pendingRequestId","expiresInSeconds":120}"""
         }
+    }
+
+    private fun handlePairStatus(socket: Socket, path: String): Pair<Int, String> {
+        val requestId = path.substringAfter("?id=", "").substringBefore("&")
+        if (!requestId.matches(Regex("[a-f0-9]{32}"))) return 400 to """{"status":"invalid-request-id"}"""
+        synchronized(pairingLock) {
+            if (socket.inetAddress?.hostAddress != pendingRemoteIp || requestId != pendingRequestId) {
+                return 403 to """{"status":"not-authorized"}"""
+            }
+            val now = System.currentTimeMillis()
+            if (approvalState == STATE_PENDING && now >= pendingExpiresAtMs) {
+                approvalState = STATE_EXPIRED
+                persistApprovalState()
+            }
+            if (approvalState == STATE_APPROVED && now >= sessionExpiresAtMs) {
+                approvalState = STATE_EXPIRED
+                sessionToken = ""
+                persistApprovalState()
+            }
+            return when (approvalState) {
+                STATE_PENDING -> 200 to """{"status":"pending-approval"}"""
+                STATE_APPROVED -> 200 to """{"status":"approved","sessionToken":"$sessionToken"}"""
+                STATE_REJECTED -> 403 to """{"status":"rejected"}"""
+                STATE_EXPIRED -> 410 to """{"status":"expired"}"""
+                else -> 404 to """{"status":"unknown"}"""
+            }
+        }
+    }
+
+    private fun approvePendingRequest() {
+        synchronized(pairingLock) {
+            if (approvalState != STATE_PENDING || System.currentTimeMillis() >= pendingExpiresAtMs) return
+            sessionToken = randomHex(32)
+            sessionExpiresAtMs = System.currentTimeMillis() + SESSION_TTL_MS
+            approvalState = STATE_APPROVED
+            persistApprovalState()
+        }
+    }
+
+    private fun rejectPendingRequest() {
+        synchronized(pairingLock) {
+            if (approvalState != STATE_PENDING) return
+            approvalState = STATE_REJECTED
+            sessionToken = ""
+            sessionExpiresAtMs = 0L
+            persistApprovalState()
+        }
+    }
+
+    private fun persistApprovalState() {
+        getSharedPreferences(PREFS, MODE_PRIVATE).edit()
+            .putString(KEY_APPROVAL_STATE, approvalState)
+            .putString(KEY_PENDING_IP, pendingRemoteIp)
+            .putString(KEY_PENDING_DEVICE, pendingDeviceName)
+            .putLong(KEY_PENDING_EXPIRES_AT, pendingExpiresAtMs)
+            .apply()
+    }
+
+    private fun randomHex(byteCount: Int): String {
+        val bytes = ByteArray(byteCount)
+        SecureRandom().nextBytes(bytes)
+        return bytes.joinToString("") { "%02x".format(it) }
     }
 
     private fun writeResponse(output: java.io.OutputStream, status: Int, body: String) {
@@ -280,6 +352,8 @@ class ReceiverService : Service() {
     companion object {
         const val ACTION_START = "com.mascgaici.udr.action.START"
         const val ACTION_STOP = "com.mascgaici.udr.action.STOP"
+        const val ACTION_APPROVE = "com.mascgaici.udr.action.APPROVE"
+        const val ACTION_REJECT = "com.mascgaici.udr.action.REJECT"
         const val PREFS = "udr_receiver_state"
         const val KEY_RUNNING = "running"
         const val KEY_PORT = "port"
@@ -287,6 +361,17 @@ class ReceiverService : Service() {
         const val KEY_PAIR_EXPIRES_AT = "pair_expires_at"
         const val KEY_PAIR_USED = "pair_used"
         const val KEY_SERVICE_NAME = "service_name"
+        const val KEY_APPROVAL_STATE = "approval_state"
+        const val KEY_PENDING_IP = "pending_ip"
+        const val KEY_PENDING_DEVICE = "pending_device"
+        const val KEY_PENDING_EXPIRES_AT = "pending_expires_at"
+        const val STATE_NONE = "none"
+        const val STATE_PENDING = "pending"
+        const val STATE_APPROVED = "approved"
+        const val STATE_REJECTED = "rejected"
+        const val STATE_EXPIRED = "expired"
+        private const val APPROVAL_TTL_MS = 2 * 60 * 1000L
+        private const val SESSION_TTL_MS = 10 * 60 * 1000L
         private const val PAIR_CODE_TTL_MS = 5 * 60 * 1000L
         private const val RATE_WINDOW_MS = 60 * 1000L
         private const val MAX_FAILED_ATTEMPTS = 5
