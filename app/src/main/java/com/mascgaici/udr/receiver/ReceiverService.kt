@@ -159,6 +159,11 @@ class ReceiverService : Service() {
     private fun handleClient(client: Socket) {
         client.use { socket ->
             socket.soTimeout = 4000
+            val peer = socket.inetAddress
+            if (!(peer.isSiteLocalAddress || peer.isLinkLocalAddress || peer.isLoopbackAddress)) {
+                writeResponse(socket.getOutputStream(), 403, """{"error":"local-network-only"}""")
+                return
+            }
             val input = socket.getInputStream().bufferedReader(Charsets.UTF_8)
             val output = socket.getOutputStream()
             val requestLine = input.readLine() ?: return
