@@ -78,6 +78,10 @@ class ReceiverService : Service() {
             .putString(KEY_PAIR_CODE, "------")
             .putLong(KEY_PAIR_EXPIRES_AT, 0L)
             .putBoolean(KEY_PAIR_USED, false)
+            .putString(KEY_APPROVAL_STATE, STATE_NONE)
+            .putString(KEY_PENDING_IP, "")
+            .putString(KEY_PENDING_DEVICE, "")
+            .putLong(KEY_PENDING_EXPIRES_AT, 0L)
             .apply()
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
         super.onDestroy()
@@ -201,7 +205,7 @@ class ReceiverService : Service() {
             val response = when {
                 method == "GET" && path == ReceiverProtocol.INFO_PATH -> {
                     val remaining = ((pairingExpiresAtMs - System.currentTimeMillis()).coerceAtLeast(0L) / 1000L)
-                    200 to """{"name":"$serviceName","protocol":"udr-v1","port":$serverPort,"video":"not-enabled-in-m1","pairingExpiresInSeconds":$remaining,"pairingAvailable":${!pairingCodeUsed && remaining > 0}}"""
+                    200 to """{"name":"$serviceName","protocol":"udr-v1","port":$serverPort,"video":"not-enabled","pairingExpiresInSeconds":$remaining,"pairingAvailable":${!pairingCodeUsed && remaining > 0}}"""
                 }
                 method == "POST" && path == ReceiverProtocol.PAIR_PATH -> handlePairRequest(socket, body)
                 method == "GET" && path.startsWith(ReceiverProtocol.PAIR_STATUS_PATH) -> handlePairStatus(socket, path)
