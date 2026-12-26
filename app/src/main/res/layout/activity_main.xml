@@ -16,9 +16,9 @@
             android:layout_height="wrap_content" android:layout_marginTop="20dp"
             android:gravity="center" android:text="------" android:textSize="34sp"
             android:textStyle="bold" android:letterSpacing="0.15" />
-        <TextView android:layout_width="match_parent" android:layout_height="wrap_content"
-            android:gravity="center" android:text="配对码（仅在接收服务启动后有效）"
-            android:textSize="12sp" />
+        <TextView android:id="@+id/pairCodeHintText" android:layout_width="match_parent"
+            android:layout_height="wrap_content" android:gravity="center"
+            android:text="配对码（启动接收服务后生成）" android:textSize="12sp" />
         <Button android:id="@+id/startButton" android:layout_width="match_parent"
             android:layout_height="wrap_content" android:layout_marginTop="24dp"
             android:text="开启无线接收" />
@@ -26,7 +26,7 @@
             android:layout_height="wrap_content" android:text="停止接收" />
         <TextView android:layout_width="match_parent" android:layout_height="wrap_content"
             android:layout_marginTop="24dp"
-            android:text="当前阶段：局域网设备发现与配对基础。视频接收尚未启用。"
+            android:text="当前阶段：局域网设备发现与一次性配对码验证。视频接收与连接审批尚未启用。"
             android:textSize="13sp" />
     </LinearLayout>
 </ScrollView>
