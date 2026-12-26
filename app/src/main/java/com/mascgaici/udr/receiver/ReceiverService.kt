@@ -23,7 +23,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 /** M1.1: foreground lifecycle, NSD advertisement and a short-lived one-time pairing-code gate. */
 class ReceiverService : Service() {
     private val active = AtomicBoolean(false)
-    private val io = Executors.newCachedThreadPool()
+    private val io = Executors.newFixedThreadPool(4)
     private val pairingLock = Any()
     private val failedAttempts = ConcurrentHashMap<String, AttemptWindow>()
     @Volatile private var serverSocket: ServerSocket? = null
@@ -34,6 +34,13 @@ class ReceiverService : Service() {
     @Volatile private var pairingExpiresAtMs = 0L
     @Volatile private var pairingCodeUsed = false
     @Volatile private var serverPort = 0
+    @Volatile private var pendingRequestId = ""
+    @Volatile private var pendingRemoteIp = ""
+    @Volatile private var pendingDeviceName = ""
+    @Volatile private var pendingExpiresAtMs = 0L
+    @Volatile private var approvalState = STATE_NONE
+    @Volatile private var sessionToken = ""
+    @Volatile private var sessionExpiresAtMs = 0L
 
     private data class AttemptWindow(var startedAtMs: Long, var count: Int)
 
@@ -44,9 +51,10 @@ class ReceiverService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == ACTION_STOP) {
-            stopSelf()
-            return START_NOT_STICKY
+        when (intent?.action) {
+            ACTION_STOP -> { stopSelf(); return START_NOT_STICKY }
+            ACTION_APPROVE -> { approvePendingRequest(); return START_NOT_STICKY }
+            ACTION_REJECT -> { rejectPendingRequest(); return START_NOT_STICKY }
         }
         if (active.compareAndSet(false, true)) {
             ServiceCompat.startForeground(
@@ -87,6 +95,13 @@ class ReceiverService : Service() {
                     pairingCode = newPairingCode()
                     pairingExpiresAtMs = System.currentTimeMillis() + PAIR_CODE_TTL_MS
                     pairingCodeUsed = false
+                    pendingRequestId = ""
+                    pendingRemoteIp = ""
+                    pendingDeviceName = ""
+                    pendingExpiresAtMs = 0L
+                    approvalState = STATE_NONE
+                    sessionToken = ""
+                    sessionExpiresAtMs = 0L
                 }
                 failedAttempts.clear()
                 serviceName = "UDR-${Build.MODEL.take(18).replace(Regex("[^A-Za-z0-9_-]"), "")}"
@@ -97,6 +112,10 @@ class ReceiverService : Service() {
                     .putLong(KEY_PAIR_EXPIRES_AT, pairingExpiresAtMs)
                     .putBoolean(KEY_PAIR_USED, false)
                     .putString(KEY_SERVICE_NAME, serviceName)
+                    .putString(KEY_APPROVAL_STATE, STATE_NONE)
+                    .putString(KEY_PENDING_IP, "")
+                    .putString(KEY_PENDING_DEVICE, "")
+                    .putLong(KEY_PENDING_EXPIRES_AT, 0L)
                     .apply()
                 registerNsd(serverPort, serviceName)
                 while (active.get() && !listener.isClosed) {
@@ -180,6 +199,7 @@ class ReceiverService : Service() {
                     200 to """{"name":"$serviceName","protocol":"udr-v1","port":$serverPort,"video":"not-enabled-in-m1","pairingExpiresInSeconds":$remaining,"pairingAvailable":${!pairingCodeUsed && remaining > 0}}"""
                 }
                 method == "POST" && path == ReceiverProtocol.PAIR_PATH -> handlePairRequest(socket, body)
+                method == "GET" && path.startsWith(ReceiverProtocol.PAIR_STATUS_PATH) -> handlePairStatus(socket, path)
                 else -> 404 to """{"error":"not-found"}"""
             }
             writeResponse(output, response.first, response.second)
