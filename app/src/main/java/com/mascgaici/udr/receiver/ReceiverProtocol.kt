@@ -5,5 +5,6 @@ object ReceiverProtocol {
     const val PROTOCOL_VERSION = "udr-v1"
     const val INFO_PATH = "/udr/v1/info"
     const val PAIR_PATH = "/udr/v1/pair"
-    const val MEDIA_STATE_M1 = "not-enabled-in-m1"
+    const val PAIR_STATUS_PATH = "/udr/v1/pair/status"
+    const val MEDIA_STATE = "not-enabled"
 }
