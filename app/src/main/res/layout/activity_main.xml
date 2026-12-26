@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent" android:layout_height="match_parent"
+    android:fillViewport="true">
+    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:orientation="vertical" android:padding="24dp">
+        <TextView android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:text="UDR 无线显示接收器" android:textSize="25sp" android:textStyle="bold" />
+        <TextView android:id="@+id/statusText" android:layout_width="match_parent"
+            android:layout_height="wrap_content" android:layout_marginTop="20dp"
+            android:text="接收器尚未启动" android:textSize="16sp" />
+        <TextView android:id="@+id/deviceAddressText" android:layout_width="match_parent"
+            android:layout_height="wrap_content" android:layout_marginTop="8dp"
+            android:text="Android 11+ · 普通 APK · 无需 Root" android:textSize="14sp" />
+        <TextView android:id="@+id/pairCodeText" android:layout_width="match_parent"
+            android:layout_height="wrap_content" android:layout_marginTop="20dp"
+            android:gravity="center" android:text="------" android:textSize="34sp"
+            android:textStyle="bold" android:letterSpacing="0.15" />
+        <TextView android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:gravity="center" android:text="配对码（仅在接收服务启动后有效）"
+            android:textSize="12sp" />
+        <Button android:id="@+id/startButton" android:layout_width="match_parent"
+            android:layout_height="wrap_content" android:layout_marginTop="24dp"
+            android:text="开启无线接收" />
+        <Button android:id="@+id/stopButton" android:layout_width="match_parent"
+            android:layout_height="wrap_content" android:text="停止接收" />
+        <TextView android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:layout_marginTop="24dp"
+            android:text="当前阶段：局域网设备发现与配对基础。视频接收尚未启用。"
+            android:textSize="13sp" />
+    </LinearLayout>
+</ScrollView>
