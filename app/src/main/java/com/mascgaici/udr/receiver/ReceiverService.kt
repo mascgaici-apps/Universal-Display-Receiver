@@ -16,19 +16,26 @@ import com.mascgaici.udr.R
 import java.net.ServerSocket
 import java.net.Socket
 import java.security.SecureRandom
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
-/** M1: foreground lifecycle, NSD advertisement, local info and pairing-code endpoint. */
+/** M1.1: foreground lifecycle, NSD advertisement and a short-lived one-time pairing-code gate. */
 class ReceiverService : Service() {
     private val active = AtomicBoolean(false)
     private val io = Executors.newCachedThreadPool()
-    private var serverSocket: ServerSocket? = null
+    private val pairingLock = Any()
+    private val failedAttempts = ConcurrentHashMap<String, AttemptWindow>()
+    @Volatile private var serverSocket: ServerSocket? = null
     private var nsdManager: NsdManager? = null
     private var registrationListener: NsdManager.RegistrationListener? = null
-    private var serviceName = "UDR"
-    private var pairingCode = ""
-    private var serverPort = 0
+    @Volatile private var serviceName = "UDR"
+    @Volatile private var pairingCode = ""
+    @Volatile private var pairingExpiresAtMs = 0L
+    @Volatile private var pairingCodeUsed = false
+    @Volatile private var serverPort = 0
+
+    private data class AttemptWindow(var startedAtMs: Long, var count: Int)
 
     override fun onCreate() {
         super.onCreate()
@@ -58,8 +65,12 @@ class ReceiverService : Service() {
         serverSocket = null
         io.shutdownNow()
         getSharedPreferences(PREFS, MODE_PRIVATE).edit()
-            .putBoolean(KEY_RUNNING, false).putInt(KEY_PORT, 0)
-            .putString(KEY_PAIR_CODE, "------").apply()
+            .putBoolean(KEY_RUNNING, false)
+            .putInt(KEY_PORT, 0)
+            .putString(KEY_PAIR_CODE, "------")
+            .putLong(KEY_PAIR_EXPIRES_AT, 0L)
+            .putBoolean(KEY_PAIR_USED, false)
+            .apply()
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
         super.onDestroy()
     }
@@ -72,11 +83,21 @@ class ReceiverService : Service() {
                 val listener = ServerSocket(0)
                 serverSocket = listener
                 serverPort = listener.localPort
-                pairingCode = newPairingCode()
+                synchronized(pairingLock) {
+                    pairingCode = newPairingCode()
+                    pairingExpiresAtMs = System.currentTimeMillis() + PAIR_CODE_TTL_MS
+                    pairingCodeUsed = false
+                }
+                failedAttempts.clear()
                 serviceName = "UDR-${Build.MODEL.take(18).replace(Regex("[^A-Za-z0-9_-]"), "")}"
                 getSharedPreferences(PREFS, MODE_PRIVATE).edit()
-                    .putBoolean(KEY_RUNNING, true).putInt(KEY_PORT, serverPort)
-                    .putString(KEY_PAIR_CODE, pairingCode).putString(KEY_SERVICE_NAME, serviceName).apply()
+                    .putBoolean(KEY_RUNNING, true)
+                    .putInt(KEY_PORT, serverPort)
+                    .putString(KEY_PAIR_CODE, pairingCode)
+                    .putLong(KEY_PAIR_EXPIRES_AT, pairingExpiresAtMs)
+                    .putBoolean(KEY_PAIR_USED, false)
+                    .putString(KEY_SERVICE_NAME, serviceName)
+                    .apply()
                 registerNsd(serverPort, serviceName)
                 while (active.get() && !listener.isClosed) {
                     val client = listener.accept()
@@ -94,7 +115,7 @@ class ReceiverService : Service() {
             serviceType = ReceiverProtocol.SERVICE_TYPE
             setPort(port)
             setAttribute("protocol", ReceiverProtocol.PROTOCOL_VERSION)
-            setAttribute("pairing", "one-time-code")
+            setAttribute("pairing", "six-digit-one-time-code")
         }
         try {
             nsdManager?.registerService(info, NsdManager.PROTOCOL_DNS_SD,
@@ -120,46 +141,107 @@ class ReceiverService : Service() {
         client.use { socket ->
             socket.soTimeout = 4000
             val input = socket.getInputStream().bufferedReader(Charsets.UTF_8)
-            val output = socket.getOutputStream().bufferedWriter(Charsets.UTF_8)
+            val output = socket.getOutputStream()
             val requestLine = input.readLine() ?: return
+            if (requestLine.length > 2048) return
             val headers = mutableMapOf<String, String>()
+            var headerBytes = 0
             while (true) {
                 val line = input.readLine() ?: break
+                headerBytes += line.length
+                if (headerBytes > 8192) return
                 if (line.isEmpty()) break
                 val split = line.indexOf(':')
-                if (split > 0) headers[line.substring(0, split).trim().lowercase()] = line.substring(split + 1).trim()
+                if (split > 0) headers[line.substring(0, split).trim().lowercase()] =
+                    line.substring(split + 1).trim()
             }
             val methodAndPath = requestLine.split(" ")
             val method = methodAndPath.getOrNull(0) ?: "GET"
             val path = methodAndPath.getOrNull(1) ?: "/"
-            val length = (headers["content-length"] ?: "0").toIntOrNull()?.coerceIn(0, 4096) ?: 0
-            val body = if (method == "POST" && length > 0) {
-                CharArray(length).also { input.read(it, 0, length) }.concatToString()
+            val rawLength = headers["content-length"]?.toIntOrNull() ?: 0
+            if (rawLength < 0 || rawLength > MAX_REQUEST_BODY_BYTES) {
+                writeResponse(output, 413, """{"error":"request-too-large"}""")
+                return
+            }
+            val body = if (method == "POST" && rawLength > 0) {
+                val chars = CharArray(rawLength)
+                var offset = 0
+                while (offset < rawLength) {
+                    val count = input.read(chars, offset, rawLength - offset)
+                    if (count < 0) break
+                    offset += count
+                }
+                if (offset != rawLength) return
+                String(chars)
             } else ""
             val response = when {
-                method == "GET" && path == ReceiverProtocol.INFO_PATH ->
-                    200 to """{"name":"$serviceName","protocol":"udr-v1","port":$serverPort,"video":"not-enabled-in-m1"}"""
-                method == "POST" && path == ReceiverProtocol.PAIR_PATH -> {
-                    val supplied = Regex(""""code"\s*:\s*"([0-9]{6})"""").find(body)?.groupValues?.getOrNull(1)
-                    if (supplied != null && supplied == pairingCode)
-                        202 to """{"status":"code-valid","message":"M1 handshake accepted; media is not enabled yet"}"""
-                    else 403 to """{"status":"rejected","message":"invalid pairing code"}"""
+                method == "GET" && path == ReceiverProtocol.INFO_PATH -> {
+                    val remaining = ((pairingExpiresAtMs - System.currentTimeMillis()).coerceAtLeast(0L) / 1000L)
+                    200 to """{"name":"$serviceName","protocol":"udr-v1","port":$serverPort,"video":"not-enabled-in-m1","pairingExpiresInSeconds":$remaining,"pairingAvailable":${!pairingCodeUsed && remaining > 0}}"""
                 }
+                method == "POST" && path == ReceiverProtocol.PAIR_PATH -> handlePairRequest(socket, body)
                 else -> 404 to """{"error":"not-found"}"""
             }
-            val reason = when (response.first) { 200 -> "OK"; 202 -> "Accepted"; 403 -> "Forbidden"; else -> "Not Found" }
-            val bytes = response.second.toByteArray(Charsets.UTF_8)
-            output.write("HTTP/1.1 ${response.first} $reason\r\n")
-            output.write("Content-Type: application/json; charset=utf-8\r\n")
-            output.write("Content-Length: ${bytes.size}\r\n")
-            output.write("Connection: close\r\n\r\n")
-            output.flush()
-            socket.getOutputStream().write(bytes)
-            socket.getOutputStream().flush()
+            writeResponse(output, response.first, response.second)
         }
     }
 
-    private fun newPairingCode(): String = (100000 + SecureRandom().nextInt(900000)).toString()
+    private fun handlePairRequest(socket: Socket, body: String): Pair<Int, String> {
+        val remote = socket.inetAddress?.hostAddress ?: "unknown"
+        val now = System.currentTimeMillis()
+        synchronized(pairingLock) {
+            val window = failedAttempts[remote]
+            if (window != null && now - window.startedAtMs < RATE_WINDOW_MS && window.count >= MAX_FAILED_ATTEMPTS) {
+                return 429 to """{"status":"rate-limited","message":"too many attempts; wait one minute"}"""
+            }
+            val supplied = Regex(""""code"\\s*:\\s*"([0-9]{6})"""")
+                .find(body)?.groupValues?.getOrNull(1)
+            if (pairingCodeUsed) {
+                return 410 to """{"status":"code-used","message":"restart receiver to create a new code"}"""
+            }
+            if (now >= pairingExpiresAtMs) {
+                return 410 to """{"status":"code-expired","message":"restart receiver to create a new code"}"""
+            }
+            if (supplied == null || supplied != pairingCode) {
+                val current = failedAttempts[remote]
+                if (current == null || now - current.startedAtMs >= RATE_WINDOW_MS) {
+                    failedAttempts[remote] = AttemptWindow(now, 1)
+                } else {
+                    current.count += 1
+                }
+                return 403 to """{"status":"rejected","message":"invalid pairing code"}"""
+            }
+            pairingCodeUsed = true
+            getSharedPreferences(PREFS, MODE_PRIVATE).edit()
+                .putBoolean(KEY_PAIR_USED, true)
+                .putString(KEY_PAIR_CODE, "USED")
+                .apply()
+            return 202 to """{"status":"code-valid-not-approved","message":"code accepted once; receiver approval and media session are not implemented in this milestone"}"""
+        }
+    }
+
+    private fun writeResponse(output: java.io.OutputStream, status: Int, body: String) {
+        val reason = when (status) {
+            200 -> "OK"
+            202 -> "Accepted"
+            403 -> "Forbidden"
+            410 -> "Gone"
+            413 -> "Payload Too Large"
+            429 -> "Too Many Requests"
+            else -> "Not Found"
+        }
+        val bytes = body.toByteArray(Charsets.UTF_8)
+        val header = "HTTP/1.1 $status $reason\\r\\n" +
+            "Content-Type: application/json; charset=utf-8\\r\\n" +
+            "Content-Length: ${bytes.size}\\r\\n" +
+            "Connection: close\\r\\n\\r\\n"
+        output.write(header.toByteArray(Charsets.UTF_8))
+        output.write(bytes)
+        output.flush()
+    }
+
+    private fun newPairingCode(): String =
+        (100000 + SecureRandom().nextInt(900000)).toString()
 
     private fun createNotificationChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -182,7 +264,13 @@ class ReceiverService : Service() {
         const val KEY_RUNNING = "running"
         const val KEY_PORT = "port"
         const val KEY_PAIR_CODE = "pair_code"
+        const val KEY_PAIR_EXPIRES_AT = "pair_expires_at"
+        const val KEY_PAIR_USED = "pair_used"
         const val KEY_SERVICE_NAME = "service_name"
+        private const val PAIR_CODE_TTL_MS = 5 * 60 * 1000L
+        private const val RATE_WINDOW_MS = 60 * 1000L
+        private const val MAX_FAILED_ATTEMPTS = 5
+        private const val MAX_REQUEST_BODY_BYTES = 4096
         private const val CHANNEL_ID = "udr_receiver"
         private const val NOTIFICATION_ID = 3001
     }
