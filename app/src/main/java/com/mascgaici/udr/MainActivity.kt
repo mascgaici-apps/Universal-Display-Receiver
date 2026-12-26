@@ -27,7 +27,7 @@ class MainActivity : AppCompatActivity() {
             val remaining = ((expiresAt - System.currentTimeMillis()).coerceAtLeast(0L) / 1000L)
             binding.statusText.text = if (active) "接收服务运行中 · 局域网发现已启动" else "接收器尚未启动"
             binding.deviceAddressText.text = if (active) {
-                "本机服务端口：$port\\n服务名称：${prefs.getString(ReceiverService.KEY_SERVICE_NAME, "UDR")}"
+                "本机服务端口：$port\n服务名称：${prefs.getString(ReceiverService.KEY_SERVICE_NAME, "UDR")}"
             } else "Android 11+ · 普通 APK · 无需 Root"
             binding.pairCodeText.text = if (active && !used && remaining > 0) code else "------"
             binding.pairCodeHintText.text = when {
